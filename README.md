@@ -4,6 +4,8 @@
 
  > *旧版本 V1-V3 存档仓库 [点击进入>>](https://github.com/MSTAT-Lseng/bgmdown_android)*
 
+**番剧下载Windows平台下载：https://github.com/MSTAT-Lseng/BgmDownloaderWindows**
+
 ## 项目截图
 
 <img src="https://s2.loli.net/2026/01/17/5AuHrRG1nvmcs7X.png" width="200" /> <img src="https://s2.loli.net/2026/01/17/uvesHo85SgWGEDj.png" width="200" /> <img src="https://s2.loli.net/2026/01/17/k546CjJtUw7KRZa.png" width="200" />
