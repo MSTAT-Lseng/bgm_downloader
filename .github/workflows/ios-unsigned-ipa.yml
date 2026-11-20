@@ -1,0 +1,236 @@
+name: Build unsigned iOS IPA
+
+# 构建未签名的 iOS .ipa（无开发者证书、无描述文件、不上传 App Store）。
+# 产物可用于自签名侧载（SideStore / AltStore / Sideloadly / ESign / zsign 等）。
+#
+# 触发方式：
+#   - 手动（Actions 页面 Run workflow，可自定义版本号与 CFBundleVersion）
+#   - push 形如 v5.0.8 的 tag
+on:
+  workflow_dispatch:
+    inputs:
+      build_number:
+        description: "CFBundleVersion（留空则用 GitHub run number）"
+        required: false
+        default: ""
+      version:
+        description: "营销版本号（留空则用 app.json 里的 version）"
+        required: false
+        default: ""
+  push:
+    tags:
+      - "v*.*.*"
+  pull_request:
+    paths:
+      - ".github/workflows/ios-unsigned-ipa.yml"
+
+# 只允许一个构建占用同一个 ref，避免浪费 macOS 分钟数
+concurrency:
+  group: ios-unsigned-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # 选用 macOS 26 runner（即 macos-26-arm64 镜像，Apple Silicon）：自带
+  # Xcode 26.6（iOS 26.5 SDK）与 CocoaPods 1.17。Expo SDK 58 / React Native 0.88
+  # 官方支持 Xcode 26.x；Xcode 27 目前只有 public preview 镜像，正式镜像里还没有。
+  XCODE_APP: /Applications/Xcode_26.6.app
+  # 在 CI 中静默 Expo CLI 的遥测/交互提示
+  CI: "1"
+  EXPO_NO_TELEMETRY: "1"
+  EXPO_NO_GIT_STATUS: "1"
+
+jobs:
+  build-ios:
+    name: Build unsigned .ipa
+    runs-on: macos-26
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Node
+        uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Show toolchain
+        run: |
+          set -euo pipefail
+          sudo xcode-select -s "$XCODE_APP"
+          xcodebuild -version
+          echo "--- SDKs ---"
+          xcodebuild -showsdks | grep -i iphone || true
+          echo "--- CocoaPods ---"
+          pod --version
+          echo "--- Node ---"
+          node --version && npm --version
+
+      - name: Install node dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Expo doctor (non blocking)
+        run: npx expo-doctor || true
+
+      # 生成 ios/ 原生工程（CNG）。仓库 .gitignore 里忽略了 /ios，所以每次构建都重新生成。
+      - name: Prebuild iOS project
+        run: |
+          set -euo pipefail
+          # --no-install：先只生成 ios/ 工程，Pod 依赖下一步交给 CocoaPods 处理
+          npx expo prebuild --platform ios --no-install --clean
+          echo "--- generated ios/ ---"
+          ls -la ios
+          node -e "
+            const a = require('./app.json').expo;
+            console.log('bundleIdentifier =', a.ios.bundleIdentifier);
+            console.log('version          =', a.version);
+          "
+          echo "IOS_WORKSPACE=$(ls -d ios/*.xcworkspace | head -1)" >> "$GITHUB_ENV"
+
+      - name: CocoaPods install
+        working-directory: ios
+        run: |
+          set -euo pipefail
+          # 首次在干净 runner 上需要拉取 CocoaPods CDN 索引，失败时重试
+          for i in 1 2 3; do
+            if pod install --repo-update; then
+              exit 0
+            fi
+            echo "pod install failed (attempt $i), retrying in 20s..."
+            rm -rf Pods Podfile.lock
+            sleep 20
+          done
+          echo "pod install failed after 3 attempts" >&2
+          exit 1
+
+      - name: Build & archive without code signing
+        env:
+          # 版本号：手动输入 > app.json。CFBundleVersion 用 run number 保证递增
+          BUILD_NUMBER: ${{ github.event.inputs.build_number }}
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+        run: |
+          set -euo pipefail
+
+          APP_NAME="BgmDownloaderV5"
+          BUILD_NUM="${BUILD_NUMBER:-${GITHUB_RUN_NUMBER}}"
+          MARKETING_VERSION="${INPUT_VERSION:-$(node -p "require('./app.json').expo.version")}"
+          echo "MARKETING_VERSION=$MARKETING_VERSION" >> "$GITHUB_ENV"
+          echo "BUILD_NUM=$BUILD_NUM" >> "$GITHUB_ENV"
+          echo "APP_NAME=$APP_NAME" >> "$GITHUB_ENV"
+
+          # 关掉签名相关设置；DEVELOPMENT_TEAM 置空后 Xcode 不再要求 team
+          xcodebuild archive \
+            -workspace "$IOS_WORKSPACE" \
+            -scheme "$APP_NAME" \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/$APP_NAME.xcarchive" \
+            MARKETING_VERSION="$MARKETING_VERSION" \
+            CURRENT_PROJECT_VERSION="$BUILD_NUM" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_ENTITLEMENTS="" \
+            DEVELOPMENT_TEAM="" \
+            PROVISIONING_PROFILE_SPECIFIER="" \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            -skipMacroValidation \
+            -skipPackagePluginValidation \
+            -quiet 2>&1 | tee "$RUNNER_TEMP/archive.log"
+
+      - name: Package unsigned .ipa
+        env:
+          APP_NAME: BgmDownloaderV5
+        run: |
+          set -euo pipefail
+
+          ARCHIVE="$RUNNER_TEMP/$APP_NAME.xcarchive"
+          APP_PATH="$ARCHIVE/Products/Applications/$APP_NAME.app"
+
+          if [ ! -d "$APP_PATH" ]; then
+            echo "::error::找不到构建产物 $APP_PATH"
+            find "$ARCHIVE" -maxdepth 3 -name '*.app' -print || true
+            exit 1
+          fi
+
+          # 未签名包不应带描述文件；存在则说明签名没被真正关掉
+          if [ -f "$APP_PATH/embedded.mobileprovision" ]; then
+            echo "::error::产物里带有 embedded.mobileprovision，不是未签名包"
+            find "$APP_PATH" -name '_CodeSignature' -maxdepth 4 -print || true
+            exit 1
+          fi
+
+          # 清掉残留的 _CodeSignature / 签名资源，交给侧载工具统一重签
+          find "$APP_PATH" -name '_CodeSignature' -type d -prune -exec rm -rf {} + || true
+          find "$APP_PATH" -name 'CodeResources' -type f -delete || true
+          rm -rf "$APP_PATH/SC_Info" || true
+
+          IPA_NAME="${APP_NAME}-${MARKETING_VERSION}-${BUILD_NUM}-unsigned.ipa"
+          OUT_DIR="$RUNNER_TEMP/ipa"
+          rm -rf "$OUT_DIR" && mkdir -p "$OUT_DIR/Payload"
+          cp -R "$APP_PATH" "$OUT_DIR/Payload/"
+          # ditto 能保留符号链接、权限与扩展属性，比 zip 更忠实于 .app 结构
+          (cd "$OUT_DIR" && ditto -c -k --sequesterRsrc --keepParent Payload "$IPA_NAME")
+
+          # 记录产物信息，便于排查
+          echo "--- IPA ---"
+          ls -lh "$OUT_DIR/$IPA_NAME"
+          echo "--- app binary ---"
+          file "$APP_PATH/$APP_NAME"
+          lipo -info "$APP_PATH/$APP_NAME" || true
+          echo "--- Info.plist ---"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PATH/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_PATH/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP_PATH/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$APP_PATH/Info.plist"
+
+          echo "IPA_PATH=$OUT_DIR/$IPA_NAME" >> "$GITHUB_ENV"
+          echo "IPA_NAME=$IPA_NAME" >> "$GITHUB_ENV"
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v5
+        with:
+          name: BgmDownloaderV5-unsigned-ipa
+          path: ${{ env.IPA_PATH }}
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload dSYM (optional, for crash symbolication)
+        if: success()
+        uses: actions/upload-artifact@v5
+        with:
+          name: dSYM-${{ github.run_number }}
+          path: ${{ runner.temp }}/BgmDownloaderV5.xcarchive/dSYMs
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Build summary
+        if: always()
+        run: |
+          {
+            echo "## iOS 未签名 IPA 构建"
+            echo ""
+            echo "| 项 | 值 |"
+            echo "| --- | --- |"
+            echo "| Runner | \`macos-26\` |"
+            echo "| Xcode | \`$(xcodebuild -version 2>/dev/null | head -1)\` |"
+            echo "| 版本 | \`${MARKETING_VERSION:-?}\` (\`${BUILD_NUM:-?}\`) |"
+            echo "| 产物 | \`${IPA_NAME:-未生成}\` |"
+            echo "| 状态 | \`${{ job.status }}\` |"
+            echo ""
+            echo "产物为**未签名**包：安装前需自行重签名（SideStore / AltStore / Sideloadly / ESign 等）。"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload archive log on failure
+        if: failure()
+        uses: actions/upload-artifact@v5
+        with:
+          name: archive-log-${{ github.run_number }}
+          path: ${{ runner.temp }}/archive.log
+          if-no-files-found: ignore
+          retention-days: 7
