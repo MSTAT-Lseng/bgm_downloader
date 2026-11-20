@@ -89,7 +89,8 @@ jobs:
             console.log('bundleIdentifier =', a.ios.bundleIdentifier);
             console.log('version          =', a.version);
           "
-          echo "IOS_WORKSPACE=$(ls -d ios/*.xcworkspace | head -1)" >> "$GITHUB_ENV"
+          # 注意：.xcworkspace 要等 pod install 之后才会生成，这里不能探测
+          echo "Prebuild 完成；workspace 将在 pod install 之后定位。"
 
       - name: CocoaPods install
         working-directory: ios
@@ -121,6 +122,16 @@ jobs:
           echo "MARKETING_VERSION=$MARKETING_VERSION" >> "$GITHUB_ENV"
           echo "BUILD_NUM=$BUILD_NUM" >> "$GITHUB_ENV"
           echo "APP_NAME=$APP_NAME" >> "$GITHUB_ENV"
+
+          # pod install 之后才会生成 .xcworkspace，这里现查；顺便校验 scheme 名字
+          IOS_WORKSPACE="$(ls -d ios/*.xcworkspace 2>/dev/null | head -1)"
+          if [ -z "$IOS_WORKSPACE" ]; then
+            echo "::error::找不到 ios/*.xcworkspace（pod install 可能没生成 workspace）"
+            ls -la ios
+            exit 1
+          fi
+          echo "workspace = $IOS_WORKSPACE"
+          xcodebuild -workspace "$IOS_WORKSPACE" -list
 
           # 关掉签名相关设置；DEVELOPMENT_TEAM 置空后 Xcode 不再要求 team
           xcodebuild archive \
