@@ -133,14 +133,32 @@ jobs:
           echo "workspace = $IOS_WORKSPACE"
           xcodebuild -workspace "$IOS_WORKSPACE" -list
 
+          # Expo prebuild 生成的 scheme 固定叫 app（不是 app.json 的 name/slug）。
+          # 为稳妥起见仍然做一次兜底探测：优先 app，否则取列表里第一个非 Pod scheme。
+          SCHEME="app"
+          if ! xcodebuild -workspace "$IOS_WORKSPACE" -list 2>/dev/null \
+               | sed -n '/Schemes:/,$p' | grep -qx "[[:space:]]*$SCHEME"; then
+            SCHEME="$(xcodebuild -workspace "$IOS_WORKSPACE" -list 2>/dev/null \
+               | sed -n '/Schemes:/,$p' | sed '1d' \
+               | sed -E 's/^[[:space:]]+//' | grep -v '^$' \
+               | grep -vE '^(Pods|boost|DoubleConversion|glog|fmt|RCT-|React-|Yoga|SocketRocket|hermes)' \
+               | head -1)"
+          fi
+          if [ -z "$SCHEME" ]; then
+            echo "::error::无法确定 scheme"
+            exit 1
+          fi
+          echo "scheme = $SCHEME"
+          echo "SCHEME=$SCHEME" >> "$GITHUB_ENV"
+
           # 关掉签名相关设置；DEVELOPMENT_TEAM 置空后 Xcode 不再要求 team
           xcodebuild archive \
             -workspace "$IOS_WORKSPACE" \
-            -scheme "$APP_NAME" \
+            -scheme "$SCHEME" \
             -configuration Release \
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
-            -archivePath "$RUNNER_TEMP/$APP_NAME.xcarchive" \
+            -archivePath "$RUNNER_TEMP/build.xcarchive" \
             MARKETING_VERSION="$MARKETING_VERSION" \
             CURRENT_PROJECT_VERSION="$BUILD_NUM" \
             CODE_SIGNING_ALLOWED=NO \
@@ -155,19 +173,21 @@ jobs:
             -quiet 2>&1 | tee "$RUNNER_TEMP/archive.log"
 
       - name: Package unsigned .ipa
-        env:
-          APP_NAME: BgmDownloaderV5
         run: |
           set -euo pipefail
 
-          ARCHIVE="$RUNNER_TEMP/$APP_NAME.xcarchive"
-          APP_PATH="$ARCHIVE/Products/Applications/$APP_NAME.app"
+          ARCHIVE="$RUNNER_TEMP/build.xcarchive"
 
-          if [ ! -d "$APP_PATH" ]; then
-            echo "::error::找不到构建产物 $APP_PATH"
+          # 不硬编码 .app 名字：从 archive 里直接找唯一的产品包
+          APP_PATH="$(find "$ARCHIVE/Products/Applications" -maxdepth 1 -name '*.app' | head -1)"
+
+          if [ -z "$APP_PATH" ] || [ ! -d "$APP_PATH" ]; then
+            echo "::error::archive 里找不到 .app 产物"
             find "$ARCHIVE" -maxdepth 3 -name '*.app' -print || true
             exit 1
           fi
+          APP_FILE="$(basename "$APP_PATH" .app)"
+          echo "app bundle = $APP_FILE"
 
           # 未签名包不应带描述文件；存在则说明签名没被真正关掉
           if [ -f "$APP_PATH/embedded.mobileprovision" ]; then
@@ -181,7 +201,7 @@ jobs:
           find "$APP_PATH" -name 'CodeResources' -type f -delete || true
           rm -rf "$APP_PATH/SC_Info" || true
 
-          IPA_NAME="${APP_NAME}-${MARKETING_VERSION}-${BUILD_NUM}-unsigned.ipa"
+          IPA_NAME="${APP_FILE}-${MARKETING_VERSION}-${BUILD_NUM}-unsigned.ipa"
           OUT_DIR="$RUNNER_TEMP/ipa"
           rm -rf "$OUT_DIR" && mkdir -p "$OUT_DIR/Payload"
           cp -R "$APP_PATH" "$OUT_DIR/Payload/"
@@ -192,8 +212,8 @@ jobs:
           echo "--- IPA ---"
           ls -lh "$OUT_DIR/$IPA_NAME"
           echo "--- app binary ---"
-          file "$APP_PATH/$APP_NAME"
-          lipo -info "$APP_PATH/$APP_NAME" || true
+          file "$APP_PATH/$APP_FILE"
+          lipo -info "$APP_PATH/$APP_FILE" || true
           echo "--- Info.plist ---"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PATH/Info.plist"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_PATH/Info.plist"
@@ -216,7 +236,7 @@ jobs:
         uses: actions/upload-artifact@v5
         with:
           name: dSYM-${{ github.run_number }}
-          path: ${{ runner.temp }}/BgmDownloaderV5.xcarchive/dSYMs
+          path: ${{ runner.temp }}/build.xcarchive/dSYMs
           if-no-files-found: ignore
           retention-days: 7
 
