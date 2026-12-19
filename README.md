@@ -1,10 +1,10 @@
 # BgmDownloaderV5
 
-本项目是番剧下载系列V1-V3版本的继承。使用 React Native 框架 [Expo](https://expo.dev) 编写。兼容 Android 与 iOS 平台。 [进入下载页面>>](https://mstat.top/bgm_downloader)
+本项目是番剧下载系列V1-V4版本的继承。使用 React Native 框架 [Expo](https://expo.dev) 编写。兼容 Android 与 iOS 平台。 [进入下载页面>>](https://mstat.top/bgm_downloader)
 
- > *旧版本 V1-V3 存档仓库 [点击进入>>](https://github.com/MSTAT-Lseng/bgmdown_android)*
+ > *旧版本 V1-V4 存档仓库 [点击进入>>](https://github.com/MSTAT-Lseng/bgm_downloader_v4)*
 
-**番剧下载Windows平台下载：https://github.com/MSTAT-Lseng/BgmDownloaderWindows**
+**番剧下载V5版Windows平台分支：https://github.com/MSTAT-Lseng/bgm_downloader/tree/v5_desktop**
 
 ## 项目截图
 
