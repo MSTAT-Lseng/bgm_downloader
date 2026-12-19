@@ -1,6 +1,6 @@
 # BgmDownloaderWindows
 
-本项目是 [BgmDownloaderV5](https://github.com/MSTAT-Lseng/BgmDownloaderV5) 的 **Electron 版本**，
+本项目是 [BgmDownloaderV5](https://github.com/MSTAT-Lseng/bgm_downloader_v5) 的 **Electron 版本**，
 面向 Windows 平台。功能与原 App 保持一致。
 
 ## 功能
